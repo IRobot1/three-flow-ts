@@ -73,11 +73,15 @@ export class FlowPointer extends EventDispatcher<any> {
       handleEvent(event)
     }
 
+    const visible: Object3D[] = [];
     const handleEvent = (newevent: PointerEvent | MouseEvent) => {
       if (!this.scene) return
 
+      visible.length = 0;
+      this.scene.traverseVisible(object => visible.push(object));
+
       raycaster.layers = selectableLayer
-      const selectIntersects = raycaster.intersectObject(this.scene)
+      const selectIntersects = raycaster.intersectObjects(visible, false)
 
       _event.type = events[newevent.type];
       _event.intersections = selectIntersects
@@ -146,7 +150,7 @@ export class FlowPointer extends EventDispatcher<any> {
       }
 
       raycaster.layers = draggableLayer
-      const dragIntersects = raycaster.intersectObject(this.scene)
+      const dragIntersects = raycaster.intersectObjects(visible, false)
 
       if (dragIntersects.length > 0) {
         const intersection = dragIntersects[0];
@@ -231,6 +235,18 @@ export class FlowPointer extends EventDispatcher<any> {
       element.removeEventListener('pointermove', onPointerEvent);
       element.removeEventListener('click', onPointerEvent);
       element.removeEventListener('contextmenu', onPointerEvent);
+
+      controller1.removeEventListener('move', onXRControllerEvent);
+      controller1.removeEventListener('select', onXRControllerEvent);
+      controller1.removeEventListener('selectstart', onXRControllerEvent);
+      controller1.removeEventListener('selectend', onXRControllerEvent);
+      controller2.removeEventListener('move', onXRControllerEvent);
+      controller2.removeEventListener('select', onXRControllerEvent);
+      controller2.removeEventListener('selectstart', onXRControllerEvent);
+      controller2.removeEventListener('selectend', onXRControllerEvent);
+
+      entered.length = 0;
+      _selected = undefined;
     }
   }
 
