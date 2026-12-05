@@ -137,7 +137,11 @@ export class FlowDiagram extends Object3D {
   }
 
   override clear(): this {
+    this.allEdges.forEach(edge => this.removeEdge(edge))
     this.allNodes.forEach(node => node.dispose())
+    this.nodesMap.clear()
+    this.edgesMap.clear()
+    this.connectorMap.clear()
     if (this.options && this.options.layout) this.options.layout.dispose()
     this.dispatchEvent<any>({ type: FlowEventType.DISPOSE })
     return super.clear()
@@ -278,24 +282,34 @@ export class FlowDiagram extends Object3D {
 
     this.edgesMap.set(edge.name, edge)
     this.connectorMap.set(`${edge.from}-${edge.to}`, edge)
-    if (edge.fromconnector && edge.toconnector)
-      this.connectorMap.set(`${edge.fromconnector}-${edge.toconnector}`, edge)
+    this.reindexEdgeConnectors(edge)
 
     this.dispatchEvent<any>({ type: FlowEventType.EDGE_ADDED, edge })
     return edge
   }
 
+  /** Keep connector lookups in sync when an existing edge is rebound. */
+  reindexEdgeConnectors(edge: FlowEdge, previousFrom?: string, previousTo?: string): void {
+    if (this.edgesMap.get(edge.name) !== edge) return
+    const nodes = `${edge.from}-${edge.to}`
+    if (previousFrom && previousTo) {
+      const previous = `${previousFrom}-${previousTo}`
+      if (previous !== nodes && this.connectorMap.get(previous) === edge) this.connectorMap.delete(previous)
+    }
+    if (edge.fromconnector && edge.toconnector) {
+      this.connectorMap.set(`${edge.fromconnector}-${edge.toconnector}`, edge)
+    }
+  }
+
   public removeEdge(edge: FlowEdge): void {
+    if (this.edgesMap.get(edge.name) !== edge) return
+    this.edgesMap.delete(edge.name)
+    const keys = [`${edge.from}-${edge.to}`, `${edge.fromconnector}-${edge.toconnector}`]
+    for (const key of keys) if (this.connectorMap.get(key) === edge) this.connectorMap.delete(key)
 
     this.dispatchEvent<any>({ type: FlowEventType.EDGE_REMOVED, edge })
-
-    this.edgesMap.delete(edge.name)
-    this.connectorMap.delete(`${edge.from}-${edge.to}`)
-    if (edge.fromconnector && edge.toconnector)
-      this.connectorMap.delete(`${edge.fromconnector}-${edge.toconnector}`)
-
-    this.remove(edge)
-    //edge.dispose()
+    edge.dispose()
+    edge.removeFromParent()
   }
 
   nextEdgeId(): string {
@@ -315,6 +329,16 @@ export class FlowDiagram extends Object3D {
     let worldPosition = new Vector3();
     object.localToWorld(worldPosition);
     return this.worldToLocal(worldPosition);
+  }
+
+  /**
+   * Call once after changing nodes or nested groups by code (desktop or XR).
+   * Ordinary drag/scale events still redraw their own edges.
+   */
+  refreshTransformedEdges(): number {
+    let updated = 0
+    for (const edge of this.allEdges) if (edge.refreshTransformedEndpoints()) updated++
+    return updated
   }
 
   // allow overriding

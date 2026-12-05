@@ -115,34 +115,7 @@ export class FlowEdge extends Mesh {
     this.fromNode = diagram.hasNode(this.from)
     this.toNode = diagram.hasNode(this.to)
 
-    if (this.fromNode) {
-      this.fromNode.addEventListener(FlowEventType.DRAGGED, () => { this.dragged() })
-      this.fromNode.addEventListener(FlowEventType.SCALE_CHANGED, () => { this.dragged() })
-      this.fromNode.addEventListener(FlowEventType.EDGE_DELETE, () => { console.warn('TODO: delete edge from node') })
-      this.fromNode.addEventListener(FlowEventType.HIDDEN_CHANGED, () => {
-        if (this.fromNode) {
-          if (this.toNode)
-            this.visible = this.fromNode.visible && this.toNode.visible
-          else
-            this.visible = this.fromNode.visible
-        }
-      })
-    }
-
-
-    if (this.toNode) {
-      this.toNode.addEventListener(FlowEventType.DRAGGED, () => { this.dragged() })
-      this.toNode.addEventListener(FlowEventType.SCALE_CHANGED, () => { this.dragged() })
-      this.toNode.addEventListener(FlowEventType.EDGE_DELETE, () => { console.warn('TODO: delete edge to node') })
-      this.toNode.addEventListener(FlowEventType.HIDDEN_CHANGED, () => {
-        if (this.toNode) {
-          if (this.fromNode)
-            this.visible = this.toNode.visible && this.fromNode.visible
-          else
-            this.visible = this.toNode.visible
-        }
-      })
-    }
+    this.listenToNodes(true)
 
     this.addConnector(parameters.fromconnector, parameters.toconnector, false)
 
@@ -180,14 +153,10 @@ export class FlowEdge extends Mesh {
       this.add(this.label)
     }
 
-    diagram.addEventListener(FlowEventType.NODE_REMOVED, (e: any) => {
-      const node = e.node as FlowNode
-
-      if (node == this.fromNode || node == this.toNode)
-        diagram.removeEdge(this)
-    })
+    diagram.addEventListener<any>(FlowEventType.NODE_REMOVED, this.onNodeRemoved)
 
     requestAnimationFrame(() => {
+      if (this.disposedByDiagram) return
       if (this.label)
         this.label.updateLabel()
 
@@ -199,6 +168,39 @@ export class FlowEdge extends Mesh {
     })
   }
 
+  private disposedByDiagram = false
+  private readonly onNodeRemoved = ({ node }: { node: FlowNode }) => {
+    if (node === this.fromNode || node === this.toNode) this.diagram.removeEdge(this)
+  }
+  private readonly onNodeVisibilityChanged = () => {
+    this.visible = (this.fromNode?.visible ?? true) && (this.toNode?.visible ?? true)
+  }
+  private listenToNodes(add: boolean) {
+    new Set([this.fromNode, this.toNode]).forEach(node => {
+      if (!node) return
+      if (add) {
+        node.addEventListener(FlowEventType.DRAGGED, this.onConnectorMoved)
+        node.addEventListener(FlowEventType.SCALE_CHANGED, this.onConnectorMoved)
+        node.addEventListener(FlowEventType.HIDDEN_CHANGED, this.onNodeVisibilityChanged)
+      } else {
+        node.removeEventListener(FlowEventType.DRAGGED, this.onConnectorMoved)
+        node.removeEventListener(FlowEventType.SCALE_CHANGED, this.onConnectorMoved)
+        node.removeEventListener(FlowEventType.HIDDEN_CHANGED, this.onNodeVisibilityChanged)
+      }
+    })
+  }
+
+  /** Called by the owning diagram on removal. Materials belong to the diagram cache. */
+  dispose(): void {
+    if (this.disposedByDiagram) return
+    this.disposedByDiagram = true
+    this.listenToNodes(false)
+    this.releaseConnectors()
+    this.diagram.removeEventListener<any>(FlowEventType.NODE_REMOVED, this.onNodeRemoved)
+    this.geometry.dispose()
+    this.line?.geometry.dispose()
+  }
+
   private dragged() {
     // invalidate layout points
     if (this.parameters.points) this.parameters.points = undefined
@@ -208,40 +210,71 @@ export class FlowEdge extends Mesh {
 
   private deleteEdge() { this.diagram.removeEdge(this) }
 
+  private readonly onConnectorMoved = () => this.dragged()
+  private readonly onConnectorDeleted = () => this.deleteEdge()
+  private readonly endpointFrom = new Vector3()
+  private readonly endpointTo = new Vector3()
+  private readonly refreshFrom = new Vector3()
+  private readonly refreshTo = new Vector3()
+  private haveEndpointSnapshot = false
+
+  private releaseConnectors() {
+    new Set([
+      this.fromConnector !== this.fromNode ? this.fromConnector : undefined,
+      this.toConnector !== this.toNode ? this.toConnector : undefined
+    ]).forEach(port => {
+      port?.removeEventListener(FlowEventType.DRAGGED, this.onConnectorMoved)
+      port?.removeEventListener(FlowEventType.EDGE_DELETE, this.onConnectorDeleted)
+    })
+  }
+
   addConnector(fromconnector?: string, toconnector?: string, update = true) {
-    if (this.fromNode) {
-      this.fromConnector = this.fromNode.getConnector(fromconnector)
-      if (this.fromConnector != this.fromNode) {
-        this.fromConnector.addEventListener(FlowEventType.DRAGGED, () => { this.dragged() })
-        this.fromConnector.addEventListener(FlowEventType.EDGE_DELETE, () => { this.deleteEdge() })
-        this.parameters.fromconnector = fromconnector
-      }
-      this.fromconnector = this.fromConnector.name
-    }
-    if (this.toNode) {
-      this.toConnector = this.toNode.getConnector(toconnector)
-      if (this.toConnector != this.toNode) {
-        this.toConnector.addEventListener(FlowEventType.DRAGGED, () => { this.dragged() })
-        this.toConnector.addEventListener(FlowEventType.EDGE_DELETE, () => { this.deleteEdge() })
-        this.parameters.toconnector = toconnector
-      }
-      this.toconnector = this.toConnector.name
-    }
+    if (this.disposedByDiagram) return
+    const previousFrom = this.fromconnector, previousTo = this.toconnector
+    this.releaseConnectors()
+    this.fromConnector = this.fromNode?.getConnector(fromconnector)
+    this.toConnector = this.toNode?.getConnector(toconnector)
+    this.fromconnector = this.fromConnector?.name
+    this.toconnector = this.toConnector?.name
+    this.parameters.fromconnector = this.fromConnector !== this.fromNode ? fromconnector : undefined
+    this.parameters.toconnector = this.toConnector !== this.toNode ? toconnector : undefined
+    const current = new Set([
+      this.fromConnector !== this.fromNode ? this.fromConnector : undefined,
+      this.toConnector !== this.toNode ? this.toConnector : undefined
+    ])
+    current.forEach(port => {
+      port?.addEventListener(FlowEventType.DRAGGED, this.onConnectorMoved)
+      port?.addEventListener(FlowEventType.EDGE_DELETE, this.onConnectorDeleted)
+    })
+    this.diagram.reindexEdgeConnectors(this, previousFrom, previousTo)
     if (update) this.updateVisuals()
   }
 
   removeConnector() {
-    if (this.fromNode) {
-      if (this.fromConnector) this.fromConnector.removeEventListener(FlowEventType.DRAGGED, this.dragged)
-      this.fromConnector = this.fromNode.getConnector(undefined)
-      this.parameters.fromconnector = undefined
-    }
-    if (this.toNode) {
-      if (this.toConnector) this.toConnector.removeEventListener(FlowEventType.DRAGGED, this.dragged)
-      this.toConnector = this.toNode.getConnector(undefined)
-      this.parameters.toconnector = undefined
-    }
+    this.addConnector(undefined, undefined)
+  }
+
+  private readEndpoints(from: Vector3, to: Vector3) {
+    const source = this.fromConnector ?? this.fromNode
+    const target = this.toConnector ?? this.toNode
+    from.set(0, 0, 0)
+    to.set(0, 0, 0)
+    if (source) from.copy(this.diagram.getFlowPosition(source))
+    if (target) to.copy(this.diagram.getFlowPosition(target))
+  }
+
+  /**
+   * Refresh automatically routed edges after programmatic parent transforms.
+   * Explicit layout points remain authoritative. Returns true when redrawn.
+   */
+  refreshTransformedEndpoints(): boolean {
+    if (this.disposedByDiagram || this.parameters.points) return false
+    this.readEndpoints(this.refreshFrom, this.refreshTo)
+    if (this.haveEndpointSnapshot
+      && this.refreshFrom.distanceToSquared(this.endpointFrom) < 1e-12
+      && this.refreshTo.distanceToSquared(this.endpointTo) < 1e-12) return false
     this.updateVisuals()
+    return true
   }
 
   removeArrows() {
@@ -264,6 +297,7 @@ export class FlowEdge extends Mesh {
   curvepoints: Array<Vector3> = []
 
   updateVisuals() {
+    if (this.disposedByDiagram) return
     // also used for arrows
     const from = new Vector3()
     const to = new Vector3()
@@ -272,6 +306,7 @@ export class FlowEdge extends Mesh {
 
     // use layout when provided
     if (this.parameters.points) {
+      this.haveEndpointSnapshot = false
       const curvepoints: Array<Vector3> = []
       this.parameters.points.forEach(point => {
         curvepoints.push(new Vector3(point.x, -point.y))
@@ -285,28 +320,12 @@ export class FlowEdge extends Mesh {
       let fromanchor: AnchorType = 'center'
       let toanchor: AnchorType = 'center'
 
-      if (this.fromConnector) {
-        from.copy(this.diagram.getFlowPosition(this.fromConnector))
-
-        if (this.fromConnector.type == 'flowconnector') {
-          const frommesh = this.fromConnector as ConnectorMesh
-          from.copy(this.diagram.getFlowPosition(frommesh))
-          fromanchor = frommesh.anchor
-        }
-      }
-      else if (this.fromNode)
-        from.copy(this.fromNode.position)
-
-      if (this.toConnector) {
-        to.copy(this.diagram.getFlowPosition(this.toConnector))
-        if (this.toConnector.type == 'flowconnector') {
-          const tomesh = this.toConnector as ConnectorMesh
-          to.copy(this.diagram.getFlowPosition(tomesh))
-          toanchor = tomesh.anchor
-        }
-      }
-      else if (this.toNode)
-        to.copy(this.toNode.position)
+      this.readEndpoints(from, to)
+      this.endpointFrom.copy(from)
+      this.endpointTo.copy(to)
+      this.haveEndpointSnapshot = true
+      if (this.fromConnector?.type === 'flowconnector') fromanchor = (this.fromConnector as ConnectorMesh).anchor
+      if (this.toConnector?.type === 'flowconnector') toanchor = (this.toConnector as ConnectorMesh).anchor
 
       if (fromanchor == 'center' || toanchor == 'center') {
         const xdiff = Math.abs(to.x - from.x)
