@@ -28,3 +28,4 @@ export * from './lib/exporter'
 
 export * from './lib/shapes/rounded-rectangle-shape'
 export * from './lib/shapes/rounded-rectangle-geometry'
+export * from './lib/path-emphasis'
